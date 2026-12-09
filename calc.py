@@ -1,13 +1,15 @@
 """Confined-aquifer seawater intrusion with a cutoff wall.
 Implements Algorithm 1 (blue steps) of Sun et al. (2026), Adv. Water Resour. 212, 105301:
 Eq. (8) dimensionless variables, Eq. (23) scenario test, Eqs. (17)-(22) interface toe.
-Flux-controlled inland boundary only; Pool and Carrera (2011) mixing correction, Eq. (43), applied through alpha (set aT = 0 to switch it off)."""
+Inland boundary: constant flux, or constant head converted to flux (Eq. C6, confined form).
+Pool and Carrera (2011) mixing correction, Eq. (43) flux / Eq. (44) head, applied through alpha (set aT = 0 to switch it off)."""
 import math
 import re
 
 GROUPS = ["Aquifer", "Cutoff wall", "Fluid", "Inland boundary"]
 
 # min/max are bounds; *_ex = True means the bound itself is not allowed.
+# mode = "flux" / "head" means the field is used only for that inland boundary type.
 FIELDS = [
     dict(key="H", group="Aquifer", name="Aquifer thickness", sym="H", html="H", unit="m", default=30,
          min=0, min_ex=True, max=1000, desc="H: vertical thickness of the confined aquifer."),
@@ -16,7 +18,7 @@ FIELDS = [
     dict(key="Ka", group="Aquifer", name="Aquifer hydraulic conductivity", sym="Ka", html="K<sub>a</sub>", unit="m/d", default=10,
          min=0, min_ex=True, max=10000, desc="Ka: hydraulic conductivity of the aquifer."),
     dict(key="aT", group="Aquifer", name="Transverse dispersivity", sym="aT", html="&alpha;<sub>T</sub>", unit="m", default=0.1,
-         min=0, min_ex=False, max=1000, desc="αT: transverse dispersivity, used only for the Pool and Carrera (2011) mixing correction, Eq. (43). Set 0 to switch the correction off."),
+         min=0, min_ex=False, max=1000, desc="αT: transverse dispersivity, used only for the Pool and Carrera (2011) mixing correction, Eq. (43)/(44). Set 0 to switch the correction off."),
     dict(key="Kw", group="Cutoff wall", name="Wall hydraulic conductivity", sym="Kw", html="K<sub>w</sub>", unit="m/d", default=0,
          min=0, min_ex=False, max=10000, desc="Kw: hydraulic conductivity of the cutoff wall. Must be smaller than Ka."),
     dict(key="Lw", group="Cutoff wall", name="Wall distance from coast", sym="Lw", html="L<sub>w</sub>", unit="m", default=38,
@@ -30,7 +32,11 @@ FIELDS = [
     dict(key="rho_s", group="Fluid", name="Seawater density", sym="rho_s", html="&rho;<sub>s</sub>", unit="kg/m³", default=1025,
          min=1000, min_ex=False, max=1300, desc="ρs: density of seawater. Must be larger than ρf."),
     dict(key="qf", group="Inland boundary", name="Inland freshwater flux", sym="qf", html="q<sub>f</sub>", unit="m²/d", default=0.36,
-         min=0, min_ex=True, max=1000, desc="qf: constant freshwater discharge per metre of coastline entering at the inland boundary."),
+         min=0, min_ex=True, max=1000, mode="flux", desc="qf: constant freshwater discharge per metre of coastline entering at the inland boundary."),
+    dict(key="hf", group="Inland boundary", name="Inland freshwater head", sym="hf", html="h<sub>f</sub>", unit="m", default=36.5,
+         min=0, min_ex=True, max=1000, mode="head", desc="hf: constant hydraulic head at the inland boundary, measured from the aquifer base. Must exceed the head at the toe, (1 + 1/α)Hs."),
+    dict(key="L", group="Inland boundary", name="Inland boundary distance", sym="L", html="L", unit="m", default=1000,
+         min=0, min_ex=True, max=1000000, mode="head", desc="L: distance from the coastline to the inland boundary."),
 ]
 FIELD_BY_KEY = {f["key"]: f for f in FIELDS}
 
@@ -68,7 +74,12 @@ def _parse(raw):
     errors, vals = {}, {}
     if not isinstance(raw, dict):
         raise CalcError("Input was not understood.")
+    bc = raw.get("bc", "flux")
+    if bc not in ("flux", "head"):
+        raise CalcError("Unknown inland boundary type.")
     for f in FIELDS:
+        if f.get("mode", bc) != bc:
+            continue
         k = f["key"]
         v = raw.get(k)
         try:
@@ -104,6 +115,7 @@ def _parse(raw):
             errors["aT"] = "Must be smaller than the aquifer thickness H."
     if errors:
         raise CalcError("Some values are out of range. Correct the marked fields.", errors)
+    vals["bc"] = bc
     return vals
 
 
@@ -200,18 +212,30 @@ def _plot(sc, Lb, hb, k, wb, xtb, xa, H, v):
 
 
 def calculate(raw):
-    """Run Algorithm 1 (confined, flux-controlled). Returns a dict or raises CalcError."""
+    """Run Algorithm 1 (confined). Returns a dict or raises CalcError."""
     v = _parse(raw)
+    bc = v["bc"]
     try:
-        alpha = v["rho_f"] / (v["rho_s"] - v["rho_f"])          # Eq. (2) definition
-        alpha_c = alpha / (1 - (v["aT"] / v["H"]) ** (1 / 6))    # Eq. (43), flux-controlled
-        gamma1 = 2 * alpha_c * v["qf"] / v["Ka"]                 # Eq. (A4) with corrected alpha                 # Eq. (A4)
-        xa = v["H"] ** 2 / gamma1                                # Eq. (A6)
-        kappa = v["Kw"] / v["Ka"]                                # Eq. (8)
-        Lb, wb, hb = v["Lw"] / xa, v["w"] / xa, v["hw"] / v["H"]  # Eq. (8)
-        sc = _scenario(Lb, hb, kappa, wb)                        # Eq. (23)
-        xtb = _toe(sc, Lb, hb, kappa, wb)                        # Eqs. (17)-(22)
-        xt = xtb * xa                                            # Eq. (8) inverted
+        alpha = v["rho_f"] / (v["rho_s"] - v["rho_f"])                       # Eq. (2) definition
+        n = 1 / 6 if bc == "flux" else 1 / 4                                 # exponent of Eq. (43) / Eq. (44)
+        alpha_c = alpha / (1 - (v["aT"] / v["H"]) ** n)
+        if bc == "head":
+            phi_t = (1 + 1 / alpha_c) * v["Hs"]                              # Eq. (6): head at the toe
+            if v["hf"] <= phi_t:
+                raise CalcError("Inland head is too low to drive a freshwater flux.",
+                                {"hf": f"Must exceed the head at the toe, {phi_t:.4g} m."})
+            # Eq. (C6) for h = H (confined), with the no-wall toe xt = H^2 Ka / (2 alpha qf) substituted
+            qf = (v["H"] ** 2 * v["Ka"] / (2 * alpha_c)
+                  + v["Ka"] * v["H"] * (v["hf"] - phi_t)) / v["L"]
+        else:
+            qf = v["qf"]
+        gamma1 = 2 * alpha_c * qf / v["Ka"]                                  # Eq. (A4)
+        xa = v["H"] ** 2 / gamma1                                            # Eq. (A6)
+        kappa = v["Kw"] / v["Ka"]                                            # Eq. (8)
+        Lb, wb, hb = v["Lw"] / xa, v["w"] / xa, v["hw"] / v["H"]            # Eq. (8)
+        sc = _scenario(Lb, hb, kappa, wb)                                    # Eq. (23)
+        xtb = _toe(sc, Lb, hb, kappa, wb)                                    # Eqs. (17)-(22)
+        xt = xtb * xa                                                        # Eq. (8) inverted
     except CalcError:
         raise
     except (ArithmeticError, ValueError) as e:
@@ -221,7 +245,7 @@ def calculate(raw):
     if xtb <= 0 or xtb > 1 + 1e-9:
         raise CalcError(f"Dimensionless toe {xtb:.4g} is outside the physical range (0, 1] "
                         f"for scenario ({sc}). The inputs are outside the validity of the solution.")
-    return dict(alpha=alpha, gamma1=gamma1, xt_nowall=xa, kappa=kappa, L_bar=Lb, w_bar=wb, h_bar=hb,
+    return dict(alpha=alpha, gamma1=gamma1, qf=qf, bc=bc, xt_nowall=xa, kappa=kappa, L_bar=Lb, w_bar=wb, h_bar=hb,
                 scenario=sc, scenario_desc=SCENARIOS[sc], xt_bar=min(xtb, 1.0), xt=min(xt, xa),
                 reduction_pct=(1 - min(xtb, 1.0)) * 100,
                 plot=_plot(sc, Lb, hb, kappa, wb, min(xtb, 1.0), xa, v["H"], v))

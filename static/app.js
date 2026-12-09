@@ -1,7 +1,7 @@
 "use strict";
 const $ = s => document.querySelector(s);
 const fmt = (x, d = 4) => Number(x.toPrecision(d)).toString();
-let FIELDS = [], GROUPS = [], BUSY = false;
+let FIELDS = [], GROUPS = [], BUSY = false, BC = "flux";
 
 async function api(path, body) {
   const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
@@ -18,6 +18,13 @@ function build() {
     const s = document.createElement("div");
     s.className = "grp";
     s.innerHTML = `<h3>${g}</h3>`;
+    if (g === "Inland boundary") {
+      const t = document.createElement("div");
+      t.className = "seg"; t.setAttribute("role", "radiogroup"); t.setAttribute("aria-label", "Inland boundary type");
+      t.innerHTML = `<label><input type="radio" name="bc" value="flux"> Constant flux</label>
+        <label><input type="radio" name="bc" value="head"> Constant head</label>`;
+      s.appendChild(t);
+    }
     FIELDS.filter(f => f.group === g).forEach(f => {
       const d = document.createElement("div");
       d.className = "f"; d.id = "f-" + f.key;
@@ -28,9 +35,18 @@ function build() {
     });
     box.appendChild(s);
   });
+  document.querySelectorAll("input[name=bc]").forEach(r => r.onchange = () => setMode(r.value, true));
+  setMode(BC, false);
 }
 
-const inputs = () => Object.fromEntries(FIELDS.map(f => [f.key, $("#i-" + f.key).value]));
+function setMode(m, run) {
+  BC = m;
+  $(`input[name=bc][value=${m}]`).checked = true;
+  FIELDS.forEach(f => { $("#f-" + f.key).hidden = !!f.mode && f.mode !== BC; });
+  if (run) { mark(null); status(""); calc(); }
+}
+
+const inputs = () => Object.assign({bc: BC}, Object.fromEntries(FIELDS.map(f => [f.key, $("#i-" + f.key).value])));
 
 function mark(errors) {
   FIELDS.forEach(f => {
@@ -89,7 +105,8 @@ function show(r) {
   const row = (a, b, c) => `<div><b>${a}</b><span>${b}</span> <small>${c || ""}</small></div>`;
   $("#out").innerHTML = `<div class="scn"><b>Scenario (${r.scenario}).</b> ${r.scenario_desc}</div>
     <div class="kv">${row("Interface toe with wall", fmt(r.xt), "m")}${row("Interface toe without wall", fmt(r.xt_nowall), "m")}
-    ${row("Reduction in intrusion length", fmt(r.reduction_pct, 3), "%")}${row("Dimensionless toe", fmt(r.xt_bar))}</div>`;
+    ${row("Reduction in intrusion length", fmt(r.reduction_pct, 3), "%")}${row("Dimensionless toe", fmt(r.xt_bar))}
+    ${r.bc === "head" ? row("Inland flux from head", fmt(r.qf), "m²/d") : ""}</div>`;
   draw(r);
 }
 
@@ -124,10 +141,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   build();
   $("#btn-calc").onclick = calc;
   $("#btn-snap").onclick = snap;
-  $("#btn-reset").onclick = () => { FIELDS.forEach(f => $("#i-" + f.key).value = f.default); mark(null); status(""); calc(); };
+  $("#btn-reset").onclick = () => { FIELDS.forEach(f => $("#i-" + f.key).value = f.default); setMode("flux", false); mark(null); status(""); calc(); };
   $("#form").addEventListener("keydown", e => {
-    const el = e.target; if (el.tagName !== "INPUT") return;
-    const all = [...document.querySelectorAll("#fields input")], i = all.indexOf(el);
+    const el = e.target; if (el.tagName !== "INPUT" || el.type !== "text") return;
+    const all = [...document.querySelectorAll("#fields .f:not([hidden]) input")], i = all.indexOf(el);
     if (e.key === "Enter") { e.preventDefault(); i === all.length - 1 ? calc() : all[i + 1].focus(); }
     else if (e.key === "ArrowDown" && all[i + 1]) { e.preventDefault(); all[i + 1].focus(); }
     else if (e.key === "ArrowUp" && all[i - 1]) { e.preventDefault(); all[i - 1].focus(); }

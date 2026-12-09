@@ -63,12 +63,16 @@ def _fmt(x):
 
 
 def _snapshot_text(aquifer, raw, stamp):
+    bc = "head" if raw.get("bc") == "head" else "flux"
     L = ["Seawater intrusion with a cutoff wall",
          f"Aquifer type : {aquifer}",
          f"Created      : {stamp:%Y-%m-%d %H:%M:%S}",
          "Method       : Sun et al. (2026), Adv. Water Resour. 212, 105301 (Eqs. 8, 17-23)",
-         "Boundary     : constant inland flux; no mixing correction applied", "", "INPUTS"]
+         "Boundary     : " + ("constant inland head, converted to flux (Eq. C6)" if bc == "head" else "constant inland flux"),
+         "", "INPUTS"]
     for f in calc.FIELDS:
+        if f.get("mode", bc) != bc:
+            continue
         L.append(f"  {f['name']} ({f['sym']}) = {_clean(raw.get(f['key'], ''))} {f['unit']}")
     L += ["", "OUTPUTS"]
     try:
@@ -76,6 +80,7 @@ def _snapshot_text(aquifer, raw, stamp):
         L += [f"  Status                         : OK",
               f"  Scenario                       : ({r['scenario']}) {r['scenario_desc']}",
               f"  Density ratio (alpha)          : {_fmt(r['alpha'])}",
+              f"  Inland flux (qf)               : {_fmt(r['qf'])} m2/d",
               f"  Toe without wall (xt_a)        : {_fmt(r['xt_nowall'])} m",
               f"  Toe with wall (xt)             : {_fmt(r['xt'])} m",
               f"  Dimensionless toe (xt_bar)     : {_fmt(r['xt_bar'])}",
